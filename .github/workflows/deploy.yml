@@ -42,13 +42,32 @@ jobs:
           push: true
           tags: ${{ env.IMAGE }}
 
+      # How the server pulls the image (change of 12/12/2026): the package is
+      # PRIVATE. BEFORE, the VPS had a one-off `docker login ghcr.io` saved in
+      # ~/.docker/config.json, shared by every repo. On 07/12/2026 the
+      # `docker logout` in payroll-insights' workflow wiped it and pharma's pull
+      # failed with "unauthorized". NOW each deploy logs in with ITS OWN
+      # GITHUB_TOKEN (expires when the job ends) in a temporary DOCKER_CONFIG
+      # deleted at the end: nothing stays on the server and no repo can break
+      # another. (packages: write above already covers reading.)
       - name: Deploy to Hetzner
         uses: appleboy/ssh-action@v1.0.3
+        env:
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
+          # Passes the two variables above to the remote script (they are not
+          # pasted into the script text).
+          envs: GHCR_USER,GHCR_TOKEN
           host: ${{ secrets.HETZNER_HOST }}
           username: root
           key: ${{ secrets.HETZNER_SSH_KEY }}
           script: |
+            # Own login for this deploy, in a temporary config dir (see above).
+            export DOCKER_CONFIG="$(mktemp -d)"
+            trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+            echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
+
             docker pull ghcr.io/ko2javier/llm-gateway-resilience:latest
             docker stop llm-gateway 2>/dev/null || true
             docker rm llm-gateway 2>/dev/null || true
